@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Interactive 3D Particle System — Three.js + MediaPipe Hands</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0f1724;
+    --panel:#0b1220cc;
+    --accent:#7dd3fc;
+    --muted:#94a3b8;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  body{background:linear-gradient(180deg,#071021 0%,#07111a 60%), var(--bg); color:#e6eef8; overflow:hidden;}
+  #ui {
+    position: absolute; right: 18px; top: 18px; z-index: 20;
+    background: var(--panel); padding: 14px; border-radius: 12px; box-shadow: 0 6px 24px rgba(2,6,23,0.6);
+    min-width:220px; backdrop-filter: blur(6px);
+  }
+  #ui h1{font-size:14px;margin:0 0 8px 0;font-weight:600;color:#eaf6ff}
+  .row{display:flex;align-items:center;gap:8px;margin:8px 0}
+  label{font-size:12px;color:var(--muted);width:88px}
+  input[type="color"]{width:44px;height:34px;border-radius:8px;border:0;padding:0;cursor:pointer}
+  .small{font-size:12px;color:var(--muted)}
+  #status {font-size:12px;color:#bcd7ff;margin-top:6px}
+  #canvas-wrapper{position:fixed;inset:0}
+  .hint{position:absolute;left:18px;bottom:18px;background:#03102288;padding:10px 12px;border-radius:10px;color:#9fc9ff;font-size:13px}
+  .credit{position:absolute;left:18px;top:18px;color:#7fb3d8;font-size:12px}
+</style>
+</head>
+<body>
+<div id="canvas-wrapper"></div>
+
+<div id="ui" aria-live="polite">
+  <h1>3D Particles — Hand Gesture Control</h1>
+  <div class="row">
+    <label for="color">Màu hạt</label>
+    <input id="color" type="color" value="#7dd3fc">
+  </div>
+  <div class="row">
+    <label for="count">Số hạt</label>
+    <input id="count" type="range" min="512" max="10000" step="256" value="4096" style="flex:1">
+  </div>
+  <div class="row">
+    <label>Trạng thái</label>
+    <div style="flex:1">
+      <div id="status">Chờ camera / chưa phát hiện tay...</div>
+    </div>
+  </div>
+  <div class="small">Hướng dẫn: Mở/khép từng bàn tay để mở rộng/thu gọn hạt. Kéo hai bàn tay ra xa/đưa gần để zoom.</div>
+</div>
+
+<div class="hint">Cho phép camera khi trình duyệt hỏi → đặt tay vào khung</div>
+<div class="credit">Built with Three.js & MediaPipe Hands</div>
+
+<!-- Three.js UMD -->
+<script src="https://unpkg.com/three@0.152.2/build/three.min.js"></script>
+
+<!-- MediaPipe Hands (UMD) -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+(async function(){
+  // ---------- Basic Three.js setup ----------
+  const wrapper = document.getElementById('canvas-wrapper');
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  wrapper.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x07121b, 0.0025);
+
+  const camera = new THREE.PerspectiveCamera(50, window.innerWidth/window.innerHeight, 0.1, 2000);
+  camera.position.set(0, 0, 120);
+
+  const light = new THREE.DirectionalLight(0xffffff, 0.9);
+  light.position.set(1,2,3);
+  scene.add(light);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.25));
+
+  // ---------- Particles ----------
+  let PARTICLE_COUNT = parseInt(document.getElementById('count').value,10) || 4096;
+  const positions = new Float32Array(PARTICLE_COUNT * 3);
+  const basePositions = new Float32Array(PARTICLE_COUNT * 3); // for sphere base
+  const velocities = new Float32Array(PARTICLE_COUNT * 3);
+  const colors = new Float32Array(PARTICLE_COUNT * 3);
+
+  // Helper: generate fibonacci sphere points
+  function fibonacciSphere(samples, radius=20){
+    const pts = [];
+    const rnd = 1;
+    for(let i=0;i<samples;i++){
+      const iRatio = i / samples;
+      const phi = Math.acos(1 - 2 * iRatio);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      const x = Math.sin(phi) * Math.cos(theta);
+      const y = Math.sin(phi) * Math.sin(theta);
+      const z = Math.cos(phi);
+      pts.push([x*radius, y*radius, z*radius]);
+    }
+    return pts;
+  }
+
+  function initParticles(count){
+    // resize arrays
+    PARTICLE_COUNT = count;
+    // recreate buffers
+    // fill base sphere positions
+    const pts = fibonacciSphere(PARTICLE_COUNT, 28);
+    for(let i=0;i<PARTICLE_COUNT;i++){
+      const i3 = i*3;
+      basePositions[i3]   = pts[i][0];
+      basePositions[i3+1] = pts[i][1];
+      basePositions[i3+2] = pts[i][2];
+
+      // initial positions same as base
+      positions[i3]   = basePositions[i3];
+      positions[i3+1] = basePositions[i3+1];
+      positions[i3+2] = basePositions[i3+2];
+
+      velocities[i3] = (Math.random()-0.5) * 0.2;
+      velocities[i3+1] = (Math.random()-0.5) * 0.2;
+      velocities[i3+2] = (Math.random()-0.5) * 0.2;
+
+      colors[i3] = 0.5 + Math.random()*0.5;
+      colors[i3+1] = 0.5 + Math.random()*0.5;
+      colors[i3+2] = 0.5 + Math.random()*0.5;
+    }
+
+    if(window.pointsMesh){
+      scene.remove(window.pointsMesh);
+      window.pointsMesh.geometry.dispose();
+      window.pointsMesh.material.dispose();
+      window.pointsMesh = null;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('color', new THREE
